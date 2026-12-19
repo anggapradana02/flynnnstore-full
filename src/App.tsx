@@ -259,21 +259,35 @@ const App: React.FC = () => {
     }
   };
 
-  const handleVerifyId = () => {
-    if (!userIdGame) {
+  const handleVerifyId = async () => {
+    if (!userIdGame.trim()) {
       alert('Masukkan User ID Game terlebih dahulu!');
       return;
     }
     setIsVerifying(true);
-    
-    setTimeout(() => {
-      setIsVerifying(false);
-      if (userIdGame.trim() === '312713319' && (zoneId.trim() === '9655' || !zoneId)) {
-        setVerifiedNickname('Anka_*');
+    setVerifiedNickname('');
+    try {
+      const res = await fetch(`${API_BASE}/api/check-id`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          gameName: selectedGame?.name || 'Mobile Legends',
+          userId: userIdGame.trim(),
+          zoneId: zoneId.trim()
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.nickname) {
+        setVerifiedNickname(data.nickname);
       } else {
-        setVerifiedNickname(`PLAYER_${userIdGame.slice(-4) || '88'}_PRO`);
+        alert(data.message || 'ID Game tidak ditemukan atau tidak valid.');
       }
-    }, 800);
+    } catch (err) {
+      console.error('Error cek ID:', err);
+      alert('Gagal menghubungi server cek ID game.');
+    } finally {
+      setIsVerifying(false);
+    }
   };
 
   const handleApplyPromo = () => {
