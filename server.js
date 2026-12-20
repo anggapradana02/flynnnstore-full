@@ -160,6 +160,12 @@ app.post('/api/check-id', async (req, res) => {
         live: false,
         code: unauthorized ? 'APIGAMES_UNAUTHORIZED' : 'APIGAMES_ERROR',
         message,
+        apiDetails: {
+          httpStatus: apiStatus || null,
+          status: rawResponse?.status ?? null,
+          code: rc === null ? null : redactSecrets(rc),
+          message
+        },
         hint: unauthorized
           ? responseHint
           : 'Periksa ID/Zone ID; jika API timeout atau server menolak, cek koneksi dan whitelist IP Render.'
@@ -204,6 +210,12 @@ app.post('/api/check-id', async (req, res) => {
       live: false,
       code: unauthorized ? 'APIGAMES_UNAUTHORIZED' : 'APIGAMES_ERROR',
       message,
+      apiDetails: {
+        httpStatus: apiRes.status,
+        status: data?.status ?? null,
+        code: rc === null ? null : redactSecrets(rc),
+        message: apiMessage || null
+      },
       hint: unauthorized
         ? responseHint
         : 'Pastikan User ID dan Zone ID benar. Verifikasi manual tetap dapat digunakan untuk game yang didukung terbatas.'
