@@ -93,6 +93,7 @@ const App: React.FC = () => {
   const [userIdGame, setUserIdGame] = useState('');
   const [zoneId, setZoneId] = useState('');
   const [verifiedNickname, setVerifiedNickname] = useState('');
+  const [idVerificationError, setIdVerificationError] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
   const [whatsapp, setWhatsapp] = useState('');
   
@@ -253,10 +254,48 @@ const App: React.FC = () => {
       if (res.ok) {
         const data = await res.json();
         setAllDbTransactions(data);
+        return data;
       }
     } catch (err) {
       console.error('Gagal mengambil data dari MongoDB Atlas:', err);
     }
+    return [];
+  };
+
+  const verifyTransactionStatus = async (orderId: string) => {
+    const res = await fetch(`${API_BASE}/api/transactions/verify/${encodeURIComponent(orderId)}`, {
+      method: 'POST'
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data.message || `Gagal memverifikasi transaksi ${orderId}`);
+    }
+    return data;
+  };
+
+  const refreshTransactionHistory = async (orderIdToVerify?: string) => {
+    if (orderIdToVerify) {
+      try {
+        await verifyTransactionStatus(orderIdToVerify);
+      } catch (err) {
+        console.error(`Gagal memverifikasi transaksi ${orderIdToVerify}:`, err);
+      }
+    }
+
+    const transactions = await fetchDatabaseTransactions(user.username, user.role);
+    const pendingTransactions = transactions.filter(
+      (tx: any) => tx.status === 'Pending' && tx.orderId && tx.snapToken && tx.orderId !== orderIdToVerify
+    );
+
+    await Promise.all(pendingTransactions.map(async (tx: any) => {
+      try {
+        await verifyTransactionStatus(tx.orderId);
+      } catch (err) {
+        console.error(`Gagal memverifikasi transaksi ${tx.orderId}:`, err);
+      }
+    }));
+
+    await fetchDatabaseTransactions(user.username, user.role);
   };
 
   const handleVerifyId = async () => {
@@ -266,6 +305,7 @@ const App: React.FC = () => {
     }
     setIsVerifying(true);
     setVerifiedNickname('');
+    setIdVerificationError('');
     try {
       const res = await fetch(`${API_BASE}/api/check-id`, {
         method: 'POST',
@@ -277,14 +317,20 @@ const App: React.FC = () => {
         })
       });
       const data = await res.json();
-      if (res.ok && data.success && data.nickname) {
+      if (res.ok && data.success && data.live === true && data.verified === true && data.nickname) {
         setVerifiedNickname(data.nickname);
       } else {
-        alert(data.message || 'ID Game tidak ditemukan atau tidak valid.');
+        const message = data.message || 'ApiGames tidak berhasil memverifikasi ID Game.';
+        setIdVerificationError(message);
+        alert(message);
       }
     } catch (err) {
       console.error('Error cek ID:', err);
-      alert('Gagal menghubungi server cek ID game.');
+      const message = err instanceof Error
+        ? `Gagal menghubungi layanan verifikasi live ApiGames: ${err.message}`
+        : 'Gagal menghubungi layanan verifikasi live ApiGames.';
+      setIdVerificationError(message);
+      alert(message);
     } finally {
       setIsVerifying(false);
     }
@@ -333,9 +379,7 @@ const App: React.FC = () => {
     window.snap.pay(snapToken, {
       onSuccess: async () => {
         try {
-          await fetch(`${API_BASE}/api/transactions/verify/${orderId}`, {
-            method: 'POST'
-          });
+          await verifyTransactionStatus(orderId);
         } catch (err) {
           console.error('Gagal verifikasi otomatis ke backend:', err);
         }
@@ -349,14 +393,14 @@ const App: React.FC = () => {
       },
       onPending: async () => {
         alert('Tagihan berhasil dibuat! Silakan selesaikan pembayaran sesuai instruksi.');
-        await resetAndGoToHistory();
+        await resetAndGoToHistory(orderId);
       },
       onError: () => {
         alert('Pembayaran gagal diproses. Silakan coba lagi.');
       },
       onClose: async () => {
         alert('Jendela pembayaran ditutup. Kamu dapat melanjutkan pembayaran melalui menu Riwayat Transaksi.');
-        await resetAndGoToHistory();
+        await resetAndGoToHistory(orderId);
       }
     });
   };
@@ -395,7 +439,7 @@ const App: React.FC = () => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             game: pending.gameName,
-            userIdGame: `${userIdGame} (${verifiedNickname || 'Unverified'})`,
+            userIdGame: `${userIdGame} (${verifiedNickname || 'Belum terverifikasi otomatis'})`,
             zoneId: zoneId || '-',
             nominal: pending.nominal,
             harga: finalPrice,
@@ -432,7 +476,7 @@ const App: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           game: pending.gameName,
-          userIdGame: pending.type === 'BALANCE' ? `${user.username} (Topup Saldo)` : `${userIdGame} (${verifiedNickname || 'Unverified'})`,
+          userIdGame: pending.type === 'BALANCE' ? `${user.username} (Topup Saldo)` : `${userIdGame} (${verifiedNickname || 'Belum terverifikasi otomatis'})`,
           zoneId: zoneId || '-',
           nominal: pending.nominal,
           harga: finalPrice,
@@ -463,12 +507,13 @@ const App: React.FC = () => {
     }
   };
 
-  const resetAndGoToHistory = async () => {
-    await fetchDatabaseTransactions(user.username, user.role);
+  const resetAndGoToHistory = async (orderId?: string) => {
+    await refreshTransactionHistory(orderId);
     setPending(null);
     setUserIdGame('');
     setZoneId('');
     setVerifiedNickname('');
+    setIdVerificationError('');
     setPromoCode('');
     setDiscountAmount(0);
     setPromoSuccess(false);
@@ -1071,9 +1116,9 @@ const App: React.FC = () => {
             <h3 className="text-[10px] font-black uppercase text-white/40 tracking-widest">Masukkan Data Akun & Cek Nickname</h3>
             <div className="glass p-4 rounded-2xl space-y-3 border-white/10">
               <div className="flex gap-3">
-                <input placeholder="USER ID GAME" value={userIdGame} onChange={(e) => setUserIdGame(e.target.value)} className="bg-transparent text-white font-black text-xs outline-none w-full uppercase" />
+                <input placeholder="USER ID GAME" value={userIdGame} onChange={(e) => { setUserIdGame(e.target.value); setVerifiedNickname(''); setIdVerificationError(''); }} className="bg-transparent text-white font-black text-xs outline-none w-full uppercase" />
                 <div className="w-[1px] bg-white/10 h-6"></div>
-                <input placeholder="ZONE ID" value={zoneId} onChange={(e) => setZoneId(e.target.value)} className="bg-transparent text-white font-black text-xs outline-none w-24 uppercase" />
+                <input placeholder="ZONE ID" value={zoneId} onChange={(e) => { setZoneId(e.target.value); setVerifiedNickname(''); setIdVerificationError(''); }} className="bg-transparent text-white font-black text-xs outline-none w-24 uppercase" />
               </div>
               <button onClick={handleVerifyId} className="w-full bg-white/10 text-[#00FFFF] py-2 rounded-xl font-black text-[10px] uppercase border border-[#00FFFF]/30">
                 {isVerifying ? 'Memeriksa ID...' : 'Cek Nickname ID Game'}
@@ -1082,6 +1127,12 @@ const App: React.FC = () => {
                 <div className="p-2.5 bg-green-500/10 border border-green-500/30 rounded-xl flex items-center gap-2">
                   <CheckCircle2 size={16} className="text-green-400" />
                   <span className="text-xs font-black text-green-400 uppercase">Nickname Valid: {verifiedNickname}</span>
+                </div>
+              )}
+              {idVerificationError && (
+                <div className="p-2.5 bg-yellow-500/10 border border-yellow-500/30 rounded-xl space-y-1">
+                  <p className="text-xs font-black text-yellow-300">Belum terverifikasi otomatis</p>
+                  <p className="text-[10px] text-yellow-100/80">{idVerificationError} Checkout tetap dapat dilanjutkan; pastikan ID dan zone benar.</p>
                 </div>
               )}
             </div>
@@ -1215,7 +1266,7 @@ const App: React.FC = () => {
         <div className="px-6 pt-24 pb-32 space-y-6 animate-in fade-in">
           <div className="flex justify-between items-center">
             <h2 className="text-xl font-black italic uppercase tracking-tighter">Riwayat Transaksi Saya</h2>
-            <button onClick={() => fetchDatabaseTransactions(user.username, user.role)} className="glass p-2 rounded-xl text-white/60"><RefreshCw size={16} /></button>
+            <button onClick={() => refreshTransactionHistory()} className="glass p-2 rounded-xl text-white/60"><RefreshCw size={16} /></button>
           </div>
           {allDbTransactions.length === 0 ? (
             <div className="py-20 text-center text-white/20 uppercase font-black tracking-[0.3em] text-xs">BELUM ADA RIWAYAT TRANSAKSI</div>

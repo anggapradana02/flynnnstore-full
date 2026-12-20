@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const cors = require('cors');
 const helmet = require('helmet');
 const crypto = require('crypto');
+const axios = require('axios');
 const swaggerUi = require('swagger-ui-express');
 const swaggerJSDoc = require('swagger-jsdoc');
 const transactionRoutes = require('./routes/transactions');
@@ -62,19 +63,36 @@ app.post('/api/check-id', async (req, res) => {
     const merchantId = process.env.APIGAMES_MERCHANT_ID;
     const secretKey = process.env.APIGAMES_SECRET_KEY;
     if (!merchantId || !secretKey) {
-      return res.status(500).json({ success: false, message: 'Konfigurasi ApiGames belum lengkap di server' });
+      return res.status(500).json({
+        success: false,
+        live: false,
+        verified: false,
+        message: 'Konfigurasi APIGAMES_MERCHANT_ID atau APIGAMES_SECRET_KEY belum lengkap di server'
+      });
     }
 
     const name = String(gameName || '').toLowerCase();
-    let gameCode = 'mobilelegend';
-    if (name.includes('free fire')) gameCode = 'freefire';
-    else if (name.includes('valorant')) gameCode = 'valorant';
-    else if (name.includes('genshin')) gameCode = 'genshin';
-    else if (name.includes('honkai')) gameCode = 'honkai';
-    else if (name.includes('pubg')) gameCode = 'pubg';
-    else if (name.includes('roblox')) gameCode = 'roblox';
-    else if (name.includes('point blank')) gameCode = 'pointblank';
-    else if (name.includes('honor of kings')) gameCode = 'hok';
+    const gameCode = name.includes('mobile legends') ? 'mobilelegend'
+      : name.includes('free fire') ? 'freefire'
+        : name.includes('valorant') ? 'valorant'
+          : name.includes('genshin') ? 'genshin'
+            : name.includes('honkai') ? 'honkai'
+              : name.includes('pubg') ? 'pubg'
+                : name.includes('roblox') ? 'roblox'
+                  : name.includes('point blank') ? 'pointblank'
+                    : name.includes('honor of kings') ? 'hok'
+                      : name.includes('call of duty') ? 'codm'
+                        : name.includes('efootball') ? 'efootball'
+                          : null;
+
+    if (!gameCode) {
+      return res.status(400).json({
+        success: false,
+        live: false,
+        verified: false,
+        message: 'Game ini belum didukung untuk verifikasi otomatis ApiGames'
+      });
+    }
 
     const cleanUserId = String(userId).trim();
     const cleanZoneId = String(zoneId || '').trim();
@@ -82,14 +100,45 @@ app.post('/api/check-id', async (req, res) => {
       ? `${cleanUserId}${cleanZoneId}`
       : cleanUserId;
 
-    const signature = crypto
+    const signature = process.env.APIGAMES_SIGNATURE || crypto
       .createHash('md5')
       .update(`${merchantId}${secretKey}`)
       .digest('hex');
 
-    const url = `https://v1.apigames.id/merchant/${merchantId}/cek-username/${gameCode}?user_id=${encodeURIComponent(targetUserId)}&signature=${signature}`;
-    const apiRes = await fetch(url);
-    const data = await apiRes.json();
+    let apiRes;
+    try {
+      apiRes = await axios.get(
+        `https://v1.apigames.id/merchant/${encodeURIComponent(merchantId)}/cek-username/${gameCode}`,
+        {
+          params: { user_id: targetUserId, signature },
+          timeout: 10000
+        }
+      );
+    } catch (apiError) {
+      const rawResponse = apiError.response?.data;
+      if (rawResponse !== undefined) {
+        console.info('ApiGames raw response:', JSON.stringify({
+          httpStatus: apiError.response.status,
+          data: rawResponse
+        }));
+      }
+
+      const reason = (typeof rawResponse === 'string' ? rawResponse : null) ||
+        rawResponse?.message || rawResponse?.error_msg || rawResponse?.msg || rawResponse?.error ||
+        apiError.message || 'ApiGames tidak dapat dihubungi';
+      return res.status(apiError.response?.status || 502).json({
+        success: false,
+        live: false,
+        verified: false,
+        message: `Verifikasi live ApiGames gagal: ${reason}`
+      });
+    }
+
+    const data = apiRes.data;
+    console.info('ApiGames raw response:', JSON.stringify({
+      httpStatus: apiRes.status,
+      data
+    }));
 
     const nickname =
       data?.data?.username ||
@@ -99,18 +148,22 @@ app.post('/api/check-id', async (req, res) => {
       null;
 
     if (data && (data.status === 1 || data.rc === '00' || data.is_valid) && nickname) {
-      return res.json({ success: true, nickname });
+      return res.json({ success: true, live: true, verified: true, nickname });
     }
 
     return res.status(400).json({
       success: false,
-      message: data?.message || data?.error_msg || 'ID Game tidak ditemukan atau tidak valid'
+      live: false,
+      verified: false,
+      message: data?.message || data?.error_msg || 'ApiGames tidak menemukan ID Game atau tidak memberikan nickname valid'
     });
   } catch (err) {
-    console.error('Error ApiGames:', err);
+    console.error('Error cek ID ApiGames:', err.message);
     return res.status(500).json({
       success: false,
-      message: 'Gagal menghubungi layanan cek akun game'
+      live: false,
+      verified: false,
+      message: `Verifikasi live ApiGames gagal: ${err.message}`
     });
   }
 });

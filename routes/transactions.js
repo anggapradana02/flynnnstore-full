@@ -1,9 +1,30 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const crypto = require('crypto');
+const axios = require('axios');
 const midtransClient = require('midtrans-client');
 const router = express.Router();
 const Transaction = require('../models/Transaction');
+
+const getMidtransStatusUrl = (orderId) => {
+    const host = process.env.MIDTRANS_IS_PRODUCTION === 'true'
+        ? 'https://api.midtrans.com'
+        : 'https://api.sandbox.midtrans.com';
+    return `${host}/v2/${encodeURIComponent(orderId)}/status`;
+};
+
+const updateTransactionStatus = async (tx, transactionStatus, fraudStatus) => {
+    if ((transactionStatus === 'capture' && fraudStatus !== 'challenge') || transactionStatus === 'settlement') {
+        tx.status = 'Success';
+    } else if (['cancel', 'deny', 'expire'].includes(transactionStatus)) {
+        tx.status = 'Canceled';
+    } else {
+        return tx;
+    }
+
+    await tx.save();
+    return tx;
+};
 
 const getSnapClient = () => {
     return new midtransClient.Snap({
@@ -12,7 +33,34 @@ const getSnapClient = () => {
     });
 };
 
-// POST: Buat Transaksi Baru + Minta Snap Token ke Midtrans
+/**
+ * @swagger
+ * /api/transactions:
+ *   post:
+ *     summary: Membuat transaksi dan sesi pembayaran
+ *     tags: [Transactions]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [game, userIdGame, nominal, harga, metodePembayaran]
+ *             properties:
+ *               game: { type: string, example: Mobile Legends }
+ *               userIdGame: { type: string, example: "12345678" }
+ *               zoneId: { type: string, example: "1234" }
+ *               nominal: { type: string, example: "86 Diamonds" }
+ *               harga: { type: number, example: 20000 }
+ *               metodePembayaran: { type: string, example: QRIS }
+ *               userId: { type: string, example: customer }
+ *               whatsapp: { type: string, example: "081234567890" }
+ *     responses:
+ *       201:
+ *         description: Transaksi berhasil dibuat.
+ *       400:
+ *         description: Data transaksi tidak valid.
+ */
 router.post('/', async (req, res) => {
     try {
         const { game, userIdGame, zoneId, nominal, harga, metodePembayaran, status, userId, whatsapp } = req.body;
@@ -121,7 +169,23 @@ router.post('/', async (req, res) => {
     }
 });
 
-// POST: Verifikasi Status Transaksi Langsung ke API Midtrans
+/**
+ * @swagger
+ * /api/transactions/verify/{orderId}:
+ *   post:
+ *     summary: Memeriksa status transaksi terbaru di Midtrans
+ *     tags: [Transactions]
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: Status transaksi terbaru dan data MongoDB.
+ *       404:
+ *         description: Order tidak ditemukan.
+ */
 router.post('/verify/:orderId', async (req, res, next) => {
     try {
         const orderId = String(req.params.orderId).trim();
@@ -131,66 +195,104 @@ router.post('/verify/:orderId', async (req, res, next) => {
             return res.status(404).json({ success: false, message: 'Order tidak ditemukan' });
         }
 
-        const snap = getSnapClient();
-        const statusResponse = await snap.transaction.status(orderId);
-        const txStatus = statusResponse.transaction_status;
-        const fraudStatus = statusResponse.fraud_status;
-
-        if ((txStatus === 'capture' && fraudStatus === 'accept') || txStatus === 'settlement') {
-            tx.status = 'Success';
-            await tx.save();
-        } else if (['cancel', 'deny', 'expire'].includes(txStatus)) {
-            tx.status = 'Canceled';
-            await tx.save();
-        }
+        const statusResponse = await axios.get(getMidtransStatusUrl(orderId), {
+            auth: { username: process.env.MIDTRANS_SERVER_KEY || '', password: '' },
+            timeout: 10000
+        });
+        const txStatus = statusResponse.data.transaction_status;
+        const updatedTx = await updateTransactionStatus(tx, txStatus, statusResponse.data.fraud_status);
 
         res.json({
             success: true,
             midtransStatus: txStatus,
-            data: tx
+            data: updatedTx
         });
     } catch (err) {
         next(err);
     }
 });
 
-// POST: Webhook Resmi dari Server Midtrans
+/**
+ * @swagger
+ * /api/transactions/midtrans-notification:
+ *   post:
+ *     summary: Menerima notifikasi status pembayaran dari Midtrans
+ *     tags: [Transactions]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [order_id, status_code, gross_amount, signature_key, transaction_status]
+ *             properties:
+ *               order_id: { type: string, example: FLYNNN-1700000000000-123 }
+ *               status_code: { type: string, example: "200" }
+ *               gross_amount: { type: string, example: "20000.00" }
+ *               signature_key: { type: string }
+ *               transaction_status: { type: string, example: settlement }
+ *               fraud_status: { type: string, example: accept }
+ *     responses:
+ *       200:
+ *         description: Notifikasi diterima; signature diverifikasi sebelum perubahan data.
+ */
 router.post('/midtrans-notification', async (req, res) => {
-    try {
-        const notification = req.body;
-        const { order_id, status_code, gross_amount, signature_key, transaction_status, fraud_status } = notification;
+    const notification = req.body || {};
+    res.status(200).json({ success: true, message: 'Notifikasi diterima' });
 
-        const serverKey = process.env.MIDTRANS_SERVER_KEY || '';
+    setImmediate(async () => {
+        const { order_id, status_code, gross_amount, signature_key, transaction_status, fraud_status } = notification;
+        const serverKey = process.env.MIDTRANS_SERVER_KEY;
+
+        if (!serverKey || !order_id || !status_code || gross_amount === undefined || !signature_key) {
+            console.error('Midtrans notification ditolak: konfigurasi atau field wajib tidak tersedia');
+            return;
+        }
+
         const expectedSignature = crypto
             .createHash('sha512')
             .update(`${order_id}${status_code}${gross_amount}${serverKey}`)
             .digest('hex');
+        const receivedSignature = String(signature_key);
+        const expectedBuffer = Buffer.from(expectedSignature, 'hex');
+        const receivedBuffer = /^[a-f\d]{128}$/i.test(receivedSignature)
+            ? Buffer.from(receivedSignature, 'hex')
+            : Buffer.alloc(0);
 
-        if (signature_key !== expectedSignature) {
-            return res.status(403).json({ success: false, message: 'Invalid Signature Key' });
+        if (receivedBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(expectedBuffer, receivedBuffer)) {
+            console.error('Midtrans notification ditolak: signature tidak valid');
+            return;
         }
 
-        const tx = await Transaction.findOne({ orderId: String(order_id) });
-        if (!tx) {
-            return res.status(404).json({ success: false, message: 'Transaksi tidak ditemukan' });
-        }
+        try {
+            const tx = await Transaction.findOne({ orderId: String(order_id) });
+            if (!tx) {
+                console.error(`Midtrans notification: transaksi ${order_id} tidak ditemukan`);
+                return;
+            }
 
-        if ((transaction_status === 'capture' && fraud_status === 'accept') || transaction_status === 'settlement') {
-            tx.status = 'Success';
-            await tx.save();
-        } else if (['cancel', 'deny', 'expire'].includes(transaction_status)) {
-            tx.status = 'Canceled';
-            await tx.save();
+            await updateTransactionStatus(tx, transaction_status, fraud_status);
+        } catch (err) {
+            console.error('Webhook Error:', err.message);
         }
-
-        res.status(200).json({ success: true, message: 'Webhook diterima' });
-    } catch (err) {
-        console.error('Webhook Error:', err.message);
-        res.status(500).json({ success: false, message: err.message });
-    }
+    });
 });
 
-// GET: Ambil Riwayat Transaksi (Bisa difilter berdasarkan userId klien atau semua untuk admin)
+/**
+ * @swagger
+ * /api/transactions:
+ *   get:
+ *     summary: Mengambil riwayat transaksi
+ *     tags: [Transactions]
+ *     parameters:
+ *       - in: query
+ *         name: userId
+ *         schema: { type: string }
+ *         description: Filter transaksi milik user; tidak perlu untuk administrator.
+ *     responses:
+ *       200:
+ *         description: Daftar transaksi terbaru.
+ */
 router.get('/', async (req, res, next) => {
     try {
         const { userId } = req.query;
@@ -208,7 +310,32 @@ router.get('/', async (req, res, next) => {
     }
 });
 
-// PUT: Update Status Transaksi (Admin Panel)
+/**
+ * @swagger
+ * /api/transactions/{id}:
+ *   put:
+ *     summary: Memperbarui status transaksi (administrator)
+ *     tags: [Transactions]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [status]
+ *             properties:
+ *               status: { type: string, enum: [Pending, Success, Canceled] }
+ *     responses:
+ *       200:
+ *         description: Status transaksi berhasil diperbarui.
+ *       404:
+ *         description: Transaksi tidak ditemukan.
+ */
 router.put('/:id', async (req, res, next) => {
     try {
         if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
@@ -232,7 +359,23 @@ router.put('/:id', async (req, res, next) => {
     }
 });
 
-// DELETE: Hapus Transaksi (Admin Panel)
+/**
+ * @swagger
+ * /api/transactions/{id}:
+ *   delete:
+ *     summary: Menghapus transaksi (administrator)
+ *     tags: [Transactions]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: Transaksi berhasil dihapus.
+ *       404:
+ *         description: Transaksi tidak ditemukan.
+ */
 router.delete('/:id', async (req, res, next) => {
     try {
         if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
