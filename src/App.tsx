@@ -792,7 +792,7 @@ const App: React.FC = () => {
               <button onClick={() => { fetchDatabaseTransactions(user.username, user.role); setScreen('ADMIN'); }} className="glass px-3 py-1.5 rounded-xl text-xs font-black uppercase text-[#00FFFF] border-[#00FFFF]/30 flex items-center gap-1 shadow-[0_0_15px_rgba(0,255,255,0.3)]">
                 <Shield size={14} /> Panel Admin
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       )}
