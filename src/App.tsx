@@ -10,7 +10,7 @@ import {
   Mail, Lock, LogIn, ShieldAlert, MessageCircle, Database, ChevronRight, UserCheck, Check, Tag, Shield, Trash2, RefreshCw, KeyRound, PlusCircle, MessageSquare, ChevronLeft
 } from 'lucide-react';
 import { Screen, Game, Transaction, UserProfile } from '../types';
-import { MOCK_GAMES } from '../constants';
+import { MOCK_GAMES, PROMO_BANNERS } from '../constants';
 import { db } from '../db';
 import GlassCard from '../components/GlassCard';
 
@@ -42,6 +42,45 @@ const StoreTitle = ({ className = "" }) => (
   </h1>
 );
 
+const CurrencyBadge = ({ gameId }: { gameId: string }) => {
+  const badgeStyles: Record<string, { kind: string; label: string; color: string; background: string }> = {
+    mlbb: { kind: 'diamond', label: 'D', color: '#67E8F9', background: 'rgba(8,145,178,0.2)' },
+    ff: { kind: 'diamond', label: 'D', color: '#F0ABFC', background: 'rgba(192,38,211,0.2)' },
+    pubg: { kind: 'text', label: 'UC', color: '#FCD34D', background: 'rgba(217,119,6,0.2)' },
+    valo: { kind: 'text', label: 'VP', color: '#FDA4AF', background: 'rgba(225,29,72,0.2)' },
+    roblox: { kind: 'text', label: 'R$', color: '#F3F4F6', background: 'rgba(156,163,175,0.2)' },
+    genshin: { kind: 'crystal', label: '', color: '#C4B5FD', background: 'rgba(124,58,237,0.2)' },
+    hsr: { kind: 'crystal', label: '', color: '#67E8F9', background: 'rgba(8,145,178,0.2)' }
+  };
+  const badge = badgeStyles[gameId];
+
+  if (!badge) {
+    return (
+      <span className="w-5 h-5 shrink-0 rounded-full bg-[#00FFFF]/10 text-[#00FFFF] flex items-center justify-center">
+        <Zap size={18} />
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className="w-5 h-5 shrink-0 rounded-full border flex items-center justify-center font-black"
+      style={{ color: badge.color, backgroundColor: badge.background, borderColor: `${badge.color}66`, fontSize: badge.label.length > 1 ? 7 : 11 }}
+      aria-hidden="true"
+    >
+      {badge.kind === 'diamond' ? (
+        <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor">
+          <path d="M5 2h10l4 5-9 11L1 7l4-5Zm.8 2L3.5 7h13l-2.3-3H5.8ZM5 9l5 6.1L15 9H5Z" />
+        </svg>
+      ) : badge.kind === 'crystal' ? (
+        <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor">
+          <path d="m10 1 2.2 6.8L19 10l-6.8 2.2L10 19l-2.2-6.8L1 10l6.8-2.2L10 1Z" />
+        </svg>
+      ) : badge.label}
+    </span>
+  );
+};
+
 const PAYMENT_METHODS = [
   { id: 'WALLET', name: 'Saldo Galaksi (Dompet Akun)', category: 'Instant Balance', icon: <Wallet size={20} /> },
   { id: 'QRIS', name: 'QRIS (Semua E-Wallet / Bank)', category: 'Midtrans Snap', icon: <QrCode size={20} /> },
@@ -52,30 +91,6 @@ const PAYMENT_METHODS = [
 ];
 
 const CATEGORIES = ['Semua', 'MOBA', 'FPS', 'Battle Royale', 'RPG', 'Sports'];
-
-const PROMO_BANNERS = [
-  {
-    title: "NEW PRODUCT JOKI FREE FIRE",
-    subtitle: "JOKI FREE FIRE UDAH ADA NIH DI FLYNNNSTORE, MAU JOKI CLASH SQUAD ADA, JOKI BATTLE ROYAL JUGA ADA, LANGSUNG ORDER AJA DISINI.",
-    badge: "PROMO SPESIAL",
-    image: "https://images.unsplash.com/photo-1542751371-adc38448a05e?w=1200&auto=format&fit=crop&q=80",
-    buttonText: "ORDER DISINI"
-  },
-  {
-    title: "FLASH SALE 50% OFF",
-    subtitle: "NIKMATI DISKON BESAR-BESARAN DIAMOND & UC MINGGU INI DI SELURUH SERVER GALAKSI",
-    badge: "LIMITED TIME",
-    image: "https://images.unsplash.com/photo-1511512578047-dfb367046420?w=1200&auto=format&fit=crop&q=80",
-    buttonText: "AMBIL DISKON"
-  },
-  {
-    title: "GARANSI 100% AMAN & LEGAL",
-    subtitle: "TERINTEGRASI FIREBASE OAUTH, MONGODB ATLAS & MIDTRANS PAYMENT GATEWAY RESMI",
-    badge: "OFFICIAL VENDOR",
-    image: "https://images.unsplash.com/photo-1550745165-9bc0b252726f?w=1200&auto=format&fit=crop&q=80",
-    buttonText: "CEK KEAMANAN"
-  }
-];
 
 const API_BASE = 'https://flynnnstore-full.onrender.com';
 
@@ -1176,7 +1191,10 @@ const App: React.FC = () => {
 
                 return (
                   <GlassCard key={n.id} onClick={() => { setPending({ type: 'GAME', gameName: selectedGame.name, gameIcon: selectedGame.image, nominal: n.amount, price: basePrice, finalPrice: finalPrice }); setScreen('PAYMENT'); }} className="flex flex-col items-center py-5 border-white/5" hoverEffect>
-                    <span className="font-black text-xs italic uppercase text-center">{n.amount}</span>
+                    <div className="flex items-center justify-center gap-2">
+                      <CurrencyBadge gameId={selectedGame.id} />
+                      <span className="font-black text-xs italic uppercase text-center">{n.amount}</span>
+                    </div>
                     <span className="text-[#00FFFF] text-[10px] font-black tracking-widest mt-1">Rp {finalPrice.toLocaleString()}</span>
                   </GlassCard>
                 );
