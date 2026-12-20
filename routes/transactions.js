@@ -6,8 +6,11 @@ const midtransClient = require('midtrans-client');
 const router = express.Router();
 const Transaction = require('../models/Transaction');
 
+const getMidtransServerKey = () => String(process.env.MIDTRANS_SERVER_KEY || '').trim();
+const isMidtransProduction = () => String(process.env.MIDTRANS_IS_PRODUCTION || '').trim() === 'true';
+
 const getMidtransStatusUrl = (orderId) => {
-    const host = process.env.MIDTRANS_IS_PRODUCTION === 'true'
+    const host = isMidtransProduction()
         ? 'https://api.midtrans.com'
         : 'https://api.sandbox.midtrans.com';
     return `${host}/v2/${encodeURIComponent(orderId)}/status`;
@@ -28,8 +31,8 @@ const updateTransactionStatus = async (tx, transactionStatus, fraudStatus) => {
 
 const getSnapClient = () => {
     return new midtransClient.Snap({
-        isProduction: process.env.MIDTRANS_IS_PRODUCTION === 'true',
-        serverKey: process.env.MIDTRANS_SERVER_KEY
+        isProduction: isMidtransProduction(),
+        serverKey: getMidtransServerKey()
     });
 };
 
@@ -106,7 +109,7 @@ router.post('/', async (req, res) => {
             });
         }
 
-        if (!process.env.MIDTRANS_SERVER_KEY) {
+        if (!getMidtransServerKey()) {
             return res.status(500).json({
                 success: false,
                 message: 'MIDTRANS_SERVER_KEY belum diatur di server!'
@@ -186,30 +189,106 @@ router.post('/', async (req, res) => {
  *       404:
  *         description: Order tidak ditemukan.
  */
-router.post('/verify/:orderId', async (req, res, next) => {
+router.post('/verify/:orderId', async (req, res) => {
+    const orderId = String(req.params.orderId || '').trim();
+    if (!orderId) {
+        return res.status(400).json({ success: false, midtransStatus: null, message: 'Order ID wajib diisi' });
+    }
+
+    let tx;
     try {
-        const orderId = String(req.params.orderId).trim();
-        const tx = await Transaction.findOne({ orderId });
+        tx = await Transaction.findOne({ orderId });
+    } catch (err) {
+        console.error('Gagal mencari transaksi untuk verifikasi Midtrans:', err.message);
+        return res.status(500).json({
+            success: false,
+            midtransStatus: null,
+            message: 'Gagal membaca transaksi dari database.'
+        });
+    }
 
-        if (!tx) {
-            return res.status(404).json({ success: false, message: 'Order tidak ditemukan' });
-        }
+    if (!tx) {
+        return res.status(404).json({ success: false, midtransStatus: null, message: 'Order tidak ditemukan' });
+    }
 
-        const statusResponse = await axios.get(getMidtransStatusUrl(orderId), {
-            auth: { username: process.env.MIDTRANS_SERVER_KEY || '', password: '' },
+    const serverKey = getMidtransServerKey();
+    if (!serverKey) {
+        return res.status(503).json({
+            success: false,
+            midtransStatus: null,
+            message: 'MIDTRANS_SERVER_KEY belum diatur pada server.'
+        });
+    }
+
+    let statusResponse;
+    try {
+        const authorization = Buffer.from(`${serverKey}:`).toString('base64');
+        statusResponse = await axios.get(getMidtransStatusUrl(orderId), {
+            headers: { Authorization: `Basic ${authorization}` },
             timeout: 10000
         });
-        const txStatus = statusResponse.data.transaction_status;
-        const updatedTx = await updateTransactionStatus(tx, txStatus, statusResponse.data.fraud_status);
-
-        res.json({
-            success: true,
-            midtransStatus: txStatus,
-            data: updatedTx
-        });
     } catch (err) {
-        next(err);
+        const httpStatus = err.response?.status;
+        const responseData = err.response?.data || {};
+        const midtransStatus = responseData.transaction_status || null;
+        const apiMessage = String(responseData.status_message || responseData.message || err.message || 'Permintaan gagal')
+            .split(serverKey).join('[REDACTED]');
+        const mode = isMidtransProduction() ? 'Production' : 'Sandbox';
+
+        console.error('Midtrans verify gagal:', {
+            orderId,
+            httpStatus: httpStatus || null,
+            statusCode: responseData.status_code || null,
+            midtransStatus,
+            message: apiMessage
+        });
+
+        let publicMessage;
+        if (httpStatus === 401 || httpStatus === 403) {
+            publicMessage = `Midtrans menolak autentikasi (${apiMessage}). Periksa MIDTRANS_SERVER_KEY untuk mode ${mode}.`;
+        } else if (httpStatus === 404) {
+            publicMessage = apiMessage || 'Order tidak ditemukan pada Midtrans.';
+        } else if (!httpStatus) {
+            publicMessage = `Tidak dapat menghubungi Midtrans: ${apiMessage || 'koneksi gagal'}`;
+        } else {
+            publicMessage = `Midtrans mengembalikan HTTP ${httpStatus}: ${apiMessage || 'permintaan gagal'}`;
+        }
+
+        const responseStatus = [401, 403, 404].includes(httpStatus) ? httpStatus : 502;
+        return res.status(responseStatus).json({
+            success: false,
+            midtransStatus,
+            message: publicMessage
+        });
     }
+
+    const txStatus = statusResponse.data?.transaction_status;
+    if (!txStatus) {
+        console.error(`Midtrans verify tidak mengembalikan transaction_status untuk ${orderId}`);
+        return res.status(502).json({
+            success: false,
+            midtransStatus: null,
+            message: 'Respons status Midtrans tidak berisi status transaksi yang valid.'
+        });
+    }
+
+    let updatedTx;
+    try {
+        updatedTx = await updateTransactionStatus(tx, txStatus, statusResponse.data.fraud_status);
+    } catch (err) {
+        console.error(`Gagal menyimpan status transaksi ${orderId}:`, err.message);
+        return res.status(500).json({
+            success: false,
+            midtransStatus: txStatus || null,
+            message: 'Status pembayaran diterima dari Midtrans tetapi gagal disimpan ke database.'
+        });
+    }
+
+    return res.json({
+        success: true,
+        midtransStatus: txStatus,
+        data: updatedTx
+    });
 });
 
 /**
@@ -242,7 +321,7 @@ router.post('/midtrans-notification', async (req, res) => {
 
     setImmediate(async () => {
         const { order_id, status_code, gross_amount, signature_key, transaction_status, fraud_status } = notification;
-        const serverKey = process.env.MIDTRANS_SERVER_KEY;
+        const serverKey = getMidtransServerKey();
 
         if (!serverKey || !order_id || !status_code || gross_amount === undefined || !signature_key) {
             console.error('Midtrans notification ditolak: konfigurasi atau field wajib tidak tersedia');

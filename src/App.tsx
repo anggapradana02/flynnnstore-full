@@ -94,6 +94,7 @@ const App: React.FC = () => {
   const [zoneId, setZoneId] = useState('');
   const [verifiedNickname, setVerifiedNickname] = useState('');
   const [idVerificationError, setIdVerificationError] = useState('');
+  const [idVerificationHint, setIdVerificationHint] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
   const [whatsapp, setWhatsapp] = useState('');
   
@@ -300,37 +301,36 @@ const App: React.FC = () => {
 
   const handleVerifyId = async () => {
     if (!userIdGame.trim()) {
-      alert('Masukkan User ID Game terlebih dahulu!');
+      setVerifiedNickname('');
+      setIdVerificationError('Masukkan User ID Game terlebih dahulu.');
+      setIdVerificationHint('');
       return;
     }
     setIsVerifying(true);
     setVerifiedNickname('');
     setIdVerificationError('');
+    setIdVerificationHint('');
     try {
       const res = await fetch(`${API_BASE}/api/check-id`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          gameName: selectedGame?.name || 'Mobile Legends',
+          gameName: selectedGame?.name || '',
           userId: userIdGame.trim(),
           zoneId: zoneId.trim()
         })
       });
       const data = await res.json();
-      if (res.ok && data.success && data.live === true && data.verified === true && data.nickname) {
+      if (res.ok && data.success && data.live === true && data.nickname) {
         setVerifiedNickname(data.nickname);
       } else {
-        const message = data.message || 'ApiGames tidak berhasil memverifikasi ID Game.';
-        setIdVerificationError(message);
-        alert(message);
+        setIdVerificationError(data.message || 'ApiGames tidak berhasil memverifikasi ID Game.');
+        setIdVerificationHint(data.hint || 'Pastikan ID game benar; checkout tetap dapat dilanjutkan.');
       }
     } catch (err) {
       console.error('Error cek ID:', err);
-      const message = err instanceof Error
-        ? `Gagal menghubungi layanan verifikasi live ApiGames: ${err.message}`
-        : 'Gagal menghubungi layanan verifikasi live ApiGames.';
-      setIdVerificationError(message);
-      alert(message);
+      setIdVerificationError('Gagal menghubungi layanan verifikasi live ApiGames.');
+      setIdVerificationHint(err instanceof Error ? err.message : 'Coba beberapa saat lagi.');
     } finally {
       setIsVerifying(false);
     }
@@ -514,6 +514,7 @@ const App: React.FC = () => {
     setZoneId('');
     setVerifiedNickname('');
     setIdVerificationError('');
+    setIdVerificationHint('');
     setPromoCode('');
     setDiscountAmount(0);
     setPromoSuccess(false);
@@ -1116,11 +1117,11 @@ const App: React.FC = () => {
             <h3 className="text-[10px] font-black uppercase text-white/40 tracking-widest">Masukkan Data Akun & Cek Nickname</h3>
             <div className="glass p-4 rounded-2xl space-y-3 border-white/10">
               <div className="flex gap-3">
-                <input placeholder="USER ID GAME" value={userIdGame} onChange={(e) => { setUserIdGame(e.target.value); setVerifiedNickname(''); setIdVerificationError(''); }} className="bg-transparent text-white font-black text-xs outline-none w-full uppercase" />
+                <input placeholder="USER ID GAME" value={userIdGame} onChange={(e) => { setUserIdGame(e.target.value); setVerifiedNickname(''); setIdVerificationError(''); setIdVerificationHint(''); }} className="bg-transparent text-white font-black text-xs outline-none w-full uppercase" />
                 <div className="w-[1px] bg-white/10 h-6"></div>
-                <input placeholder="ZONE ID" value={zoneId} onChange={(e) => { setZoneId(e.target.value); setVerifiedNickname(''); setIdVerificationError(''); }} className="bg-transparent text-white font-black text-xs outline-none w-24 uppercase" />
+                <input placeholder="ZONE ID" value={zoneId} onChange={(e) => { setZoneId(e.target.value); setVerifiedNickname(''); setIdVerificationError(''); setIdVerificationHint(''); }} className="bg-transparent text-white font-black text-xs outline-none w-24 uppercase" />
               </div>
-              <button onClick={handleVerifyId} className="w-full bg-white/10 text-[#00FFFF] py-2 rounded-xl font-black text-[10px] uppercase border border-[#00FFFF]/30">
+              <button onClick={handleVerifyId} disabled={isVerifying} className="w-full bg-white/10 text-[#00FFFF] py-2 rounded-xl font-black text-[10px] uppercase border border-[#00FFFF]/30 disabled:opacity-50">
                 {isVerifying ? 'Memeriksa ID...' : 'Cek Nickname ID Game'}
               </button>
               {verifiedNickname && (
@@ -1130,9 +1131,10 @@ const App: React.FC = () => {
                 </div>
               )}
               {idVerificationError && (
-                <div className="p-2.5 bg-yellow-500/10 border border-yellow-500/30 rounded-xl space-y-1">
+                <div role="status" aria-live="polite" className="p-2.5 bg-yellow-500/10 border border-yellow-500/30 rounded-xl space-y-1">
                   <p className="text-xs font-black text-yellow-300">Belum terverifikasi otomatis</p>
                   <p className="text-[10px] text-yellow-100/80">{idVerificationError} Checkout tetap dapat dilanjutkan; pastikan ID dan zone benar.</p>
+                  {idVerificationHint && <p className="text-[9px] text-yellow-100/60">{idVerificationHint}</p>}
                 </div>
               )}
             </div>

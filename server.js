@@ -56,54 +56,74 @@ app.use('/api/auth', require('./routes/auth'));
 app.post('/api/check-id', async (req, res) => {
   try {
     const { gameName, userId, zoneId } = req.body;
-    if (!userId) {
-      return res.status(400).json({ success: false, message: 'User ID wajib diisi' });
-    }
-
-    const merchantId = process.env.APIGAMES_MERCHANT_ID;
-    const secretKey = process.env.APIGAMES_SECRET_KEY;
-    if (!merchantId || !secretKey) {
-      return res.status(500).json({
+    const cleanUserId = String(userId || '').trim();
+    if (!cleanUserId) {
+      return res.status(400).json({
         success: false,
         live: false,
-        verified: false,
-        message: 'Konfigurasi APIGAMES_MERCHANT_ID atau APIGAMES_SECRET_KEY belum lengkap di server'
+        code: 'APIGAMES_ERROR',
+        message: 'User ID game wajib diisi.',
+        hint: 'Masukkan User ID sebelum memeriksa nickname.'
       });
     }
 
-    const name = String(gameName || '').toLowerCase();
-    const gameCode = name.includes('mobile legends') ? 'mobilelegend'
-      : name.includes('free fire') ? 'freefire'
-        : name.includes('valorant') ? 'valorant'
-          : name.includes('genshin') ? 'genshin'
-            : name.includes('honkai') ? 'honkai'
-              : name.includes('pubg') ? 'pubg'
-                : name.includes('roblox') ? 'roblox'
-                  : name.includes('point blank') ? 'pointblank'
-                    : name.includes('honor of kings') ? 'hok'
-                      : name.includes('call of duty') ? 'codm'
-                        : name.includes('efootball') ? 'efootball'
-                          : null;
+    const merchantId = String(process.env.APIGAMES_MERCHANT_ID || '').trim();
+    const secretKey = String(process.env.APIGAMES_SECRET_KEY || '').trim();
+    const configuredSignature = String(process.env.APIGAMES_SIGNATURE || '').trim();
+    if (!merchantId || !secretKey) {
+      return res.status(503).json({
+        success: false,
+        live: false,
+        code: 'APIGAMES_ERROR',
+        message: 'Konfigurasi merchant ApiGames belum lengkap.',
+        hint: 'Atur APIGAMES_MERCHANT_ID dan APIGAMES_SECRET_KEY pada environment Render.'
+      });
+    }
+
+    const name = String(gameName || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    const gameCode = ['mobilelegend', 'mobilelegends', 'mlbb'].includes(name)
+      ? 'mobilelegend'
+      : name === 'freefire'
+        ? 'freefire'
+        : null;
 
     if (!gameCode) {
       return res.status(400).json({
         success: false,
         live: false,
         verified: false,
-        message: 'Game ini belum didukung untuk verifikasi otomatis ApiGames'
+        code: 'APIGAMES_ERROR',
+        message: 'Verifikasi live ApiGames saat ini hanya mendukung Mobile Legends dan Free Fire.',
+        hint: 'Game ini tetap dapat dibeli, tetapi ID-nya perlu diperiksa secara manual.'
       });
     }
 
-    const cleanUserId = String(userId).trim();
     const cleanZoneId = String(zoneId || '').trim();
+    if (gameCode === 'mobilelegend' && !cleanZoneId) {
+      return res.status(400).json({
+        success: false,
+        live: false,
+        code: 'APIGAMES_ERROR',
+        message: 'Zone ID wajib diisi untuk verifikasi Mobile Legends.',
+        hint: 'Isi User ID dan Zone ID; ApiGames v1 menerima keduanya sebagai user_id gabungan.'
+      });
+    }
+
     const targetUserId = gameCode === 'mobilelegend' && cleanZoneId
       ? `${cleanUserId}${cleanZoneId}`
       : cleanUserId;
 
-    const signature = process.env.APIGAMES_SIGNATURE || crypto
+    const signature = crypto
       .createHash('md5')
       .update(`${merchantId}${secretKey}`)
       .digest('hex');
+    if (configuredSignature && configuredSignature.toLowerCase() !== signature) {
+      console.warn('APIGAMES_SIGNATURE env berbeda dari signature dinamis sesuai dokumentasi; signature dinamis akan digunakan.');
+    }
+    const redactSecrets = (value) => [secretKey, signature, configuredSignature]
+      .filter(Boolean)
+      .reduce((text, secret) => text.split(secret).join('[REDACTED]'), String(value || ''));
+    const responseHint = 'Periksa APIGAMES_MERCHANT_ID dan APIGAMES_SECRET_KEY, signature sesuai dokumentasi, serta whitelist IP outbound Render di ApiGames.';
 
     let apiRes;
     try {
@@ -116,54 +136,86 @@ app.post('/api/check-id', async (req, res) => {
       );
     } catch (apiError) {
       const rawResponse = apiError.response?.data;
-      if (rawResponse !== undefined) {
-        console.info('ApiGames raw response:', JSON.stringify({
-          httpStatus: apiError.response.status,
-          data: rawResponse
-        }));
-      }
+      const rawMessage = typeof rawResponse === 'string'
+        ? rawResponse
+        : rawResponse?.message || rawResponse?.error_msg || rawResponse?.msg || rawResponse?.error;
+      const message = redactSecrets(rawMessage || apiError.message || 'ApiGames tidak dapat dihubungi.');
+      const rc = rawResponse?.rc ?? rawResponse?.code ?? null;
+      const unauthorized = [401, 403].includes(apiError.response?.status) ||
+        ['401', '403', 'AUTH', 'UNAUTHORIZED'].includes(String(rc || '').toUpperCase()) ||
+        /unauthori[sz]ed|forbidden|signature|merchant|authentication/i.test(`${message} ${rc || ''}`);
+      const apiStatus = apiError.response?.status;
+      const statusCode = unauthorized
+        ? (apiStatus === 403 ? 403 : 401)
+        : apiStatus === 400 ? 400 : 502;
 
-      const reason = (typeof rawResponse === 'string' ? rawResponse : null) ||
-        rawResponse?.message || rawResponse?.error_msg || rawResponse?.msg || rawResponse?.error ||
-        apiError.message || 'ApiGames tidak dapat dihubungi';
-      return res.status(apiError.response?.status || 502).json({
+      console.warn('ApiGames check-id gagal:', JSON.stringify({
+        httpStatus: apiStatus || null,
+        rc,
+        message
+      }));
+
+      return res.status(statusCode).json({
         success: false,
         live: false,
-        verified: false,
-        message: `Verifikasi live ApiGames gagal: ${reason}`
+        code: unauthorized ? 'APIGAMES_UNAUTHORIZED' : 'APIGAMES_ERROR',
+        message,
+        hint: unauthorized
+          ? responseHint
+          : 'Periksa ID/Zone ID; jika API timeout atau server menolak, cek koneksi dan whitelist IP Render.'
       });
     }
 
     const data = apiRes.data;
-    console.info('ApiGames raw response:', JSON.stringify({
-      httpStatus: apiRes.status,
-      data
-    }));
+    const apiMessage = redactSecrets(data?.message || data?.error_msg || data?.msg || '');
+    const rc = data?.rc ?? data?.code ?? null;
+    const rcOk = rc === null || rc === undefined || [0, '0', '00'].includes(rc);
+    const nickname = typeof data?.data?.username === 'string'
+      ? data.data.username.trim()
+      : '';
+    const valid = Number(data?.status) === 1 && rcOk && data?.data?.is_valid === true && nickname;
 
-    const nickname =
-      data?.data?.username ||
-      data?.data?.nickname ||
-      data?.username ||
-      data?.nickname ||
-      null;
-
-    if (data && (data.status === 1 || data.rc === '00' || data.is_valid) && nickname) {
-      return res.json({ success: true, live: true, verified: true, nickname });
+    if (valid) {
+      return res.json({
+        success: true,
+        live: true,
+        nickname,
+        rawStatus: { status: data.status, rc }
+      });
     }
 
-    return res.status(400).json({
+    const unauthorized = ['401', '403', 'AUTH', 'UNAUTHORIZED'].includes(String(rc || '').toUpperCase()) ||
+      /unauthori[sz]ed|forbidden|invalid signature|invalid merchant|authentication/i.test(`${apiMessage} ${rc || ''}`);
+    const notFound = Number(data?.status) === 1 && rcOk && data?.data?.is_valid === false;
+    const message = apiMessage || (notFound
+      ? 'ApiGames tidak menemukan akun dengan ID dan Zone ID tersebut.'
+      : `ApiGames mengembalikan status=${data?.status ?? 'tidak diketahui'}, rc=${rc ?? 'tidak diketahui'}.`);
+    const statusCode = unauthorized ? 401 : notFound ? 400 : 502;
+
+    console.warn('ApiGames check-id gagal:', JSON.stringify({
+      httpStatus: apiRes.status,
+      status: data?.status ?? null,
+      rc,
+      message
+    }));
+
+    return res.status(statusCode).json({
       success: false,
       live: false,
-      verified: false,
-      message: data?.message || data?.error_msg || 'ApiGames tidak menemukan ID Game atau tidak memberikan nickname valid'
+      code: unauthorized ? 'APIGAMES_UNAUTHORIZED' : 'APIGAMES_ERROR',
+      message,
+      hint: unauthorized
+        ? responseHint
+        : 'Pastikan User ID dan Zone ID benar. Verifikasi manual tetap dapat digunakan untuk game yang didukung terbatas.'
     });
   } catch (err) {
-    console.error('Error cek ID ApiGames:', err.message);
-    return res.status(500).json({
+    console.error('Error internal cek ID ApiGames:', err.message);
+    return res.status(502).json({
       success: false,
       live: false,
-      verified: false,
-      message: `Verifikasi live ApiGames gagal: ${err.message}`
+      code: 'APIGAMES_ERROR',
+      message: 'Terjadi kesalahan saat menghubungi ApiGames.',
+      hint: 'Coba beberapa saat lagi; jika berlanjut, periksa konfigurasi dan whitelist IP Render.'
     });
   }
 });
