@@ -69,7 +69,6 @@ app.post('/api/check-id', async (req, res) => {
 
     const merchantId = String(process.env.APIGAMES_MERCHANT_ID || '').trim();
     const secretKey = String(process.env.APIGAMES_SECRET_KEY || '').trim();
-    const configuredSignature = String(process.env.APIGAMES_SIGNATURE || '').trim();
     if (!merchantId || !secretKey) {
       return res.status(503).json({
         success: false,
@@ -116,11 +115,10 @@ app.post('/api/check-id', async (req, res) => {
     const signature = crypto
       .createHash('md5')
       .update(`${merchantId}${secretKey}`)
-      .digest('hex');
-    if (configuredSignature && configuredSignature.toLowerCase() !== signature) {
-      console.warn('APIGAMES_SIGNATURE env berbeda dari signature dinamis sesuai dokumentasi; signature dinamis akan digunakan.');
-    }
-    const redactSecrets = (value) => [secretKey, signature, configuredSignature]
+      .digest('hex')
+      .toLowerCase()
+      .trim();
+    const redactSecrets = (value) => [secretKey, signature]
       .filter(Boolean)
       .reduce((text, secret) => text.split(secret).join('[REDACTED]'), String(value || ''));
     const responseHint = 'Periksa APIGAMES_MERCHANT_ID dan APIGAMES_SECRET_KEY, signature sesuai dokumentasi, serta whitelist IP outbound Render di ApiGames.';
