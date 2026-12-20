@@ -759,6 +759,20 @@ const App: React.FC = () => {
 
   const flashSaleGames = MOCK_GAMES.filter(g => g.discount > 0);
 
+  const handlePromoBannerClick = () => {
+    const banner = PROMO_BANNERS[currentBannerIndex];
+    const bannerText = `${banner.title} ${banner.subtitle}`.toLowerCase();
+    const matchingGame = MOCK_GAMES.find(game => bannerText.includes(game.name.toLowerCase()));
+
+    if (matchingGame) {
+      setSelectedGame(matchingGame);
+      setScreen('GAME_DETAIL');
+      return;
+    }
+
+    setScreen('DASHBOARD');
+  };
+
   return (
     <div className="min-h-screen relative text-white pb-10">
       {screen !== 'SPLASH' && (
@@ -769,7 +783,7 @@ const App: React.FC = () => {
               <StoreTitle />
               <div className="flex items-center gap-1">
                 <div className={`w-1.5 h-1.5 rounded-full ${dbSynced ? 'bg-green-500 shadow-[0_0_5px_#22C55E]' : 'bg-red-500'}`}></div>
-                <span className="text-[7px] text-white/50 uppercase font-black">{dbSynced ? 'MONGODB & MIDTRANS ONLINE' : 'OFFLINE'}</span>
+                <span className="text-[7px] text-white/50 uppercase font-black">{dbSynced ? 'INSTANT TOP-UP' : 'OFFLINE'}</span>
               </div>
             </div>
           </div>
@@ -777,10 +791,6 @@ const App: React.FC = () => {
             {user?.role === 'ADMIN' ? (
               <button onClick={() => { fetchDatabaseTransactions(user.username, user.role); setScreen('ADMIN'); }} className="glass px-3 py-1.5 rounded-xl text-xs font-black uppercase text-[#00FFFF] border-[#00FFFF]/30 flex items-center gap-1 shadow-[0_0_15px_rgba(0,255,255,0.3)]">
                 <Shield size={14} /> Panel Admin
-              </button>
-            ) : (
-              <button onClick={() => setShowAdminLoginModal(true)} className="glass p-2 rounded-xl text-white/30 hover:text-[#00FFFF] border-white/5 transition-all">
-                <Lock size={14} />
               </button>
             )}
           </div>
@@ -942,7 +952,7 @@ const App: React.FC = () => {
               </p>
 
               <div className="pt-1">
-                <button onClick={() => setScreen('DASHBOARD')} className="bg-[#FFCC00] hover:bg-[#ffdb4d] text-black px-5 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest shadow-[0_0_15px_rgba(255,204,0,0.4)] active:scale-95 transition-all">
+                <button onClick={handlePromoBannerClick} className="bg-[#FFCC00] hover:bg-[#ffdb4d] text-black px-5 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest shadow-[0_0_15px_rgba(255,204,0,0.4)] active:scale-95 transition-all">
                   {PROMO_BANNERS[currentBannerIndex].buttonText}
                 </button>
               </div>
@@ -1014,7 +1024,7 @@ const App: React.FC = () => {
                   <h3 className="text-xs font-black uppercase italic tracking-widest text-red-400">Flash Sale Galaksi</h3>
                 </div>
                 <div className="flex items-center gap-1 glass px-2.5 py-1 rounded-lg border-red-500/30 text-[9px] font-black text-red-400">
-                  <Timer size={12} /> 28d 23h
+                  <Timer size={12} /> PROMO AKTIF
                 </div>
               </div>
               <div className="flex gap-3 overflow-x-auto no-scrollbar pb-2">
@@ -1114,7 +1124,7 @@ const App: React.FC = () => {
           </div>
 
           <section className="space-y-3">
-            <h3 className="text-[10px] font-black uppercase text-white/40 tracking-widest">Masukkan Data Akun & Cek Nickname</h3>
+            <h3 className="text-[10px] font-black uppercase text-white/40 tracking-widest">1. Data Akun & Cek Nickname</h3>
             <div className="glass p-4 rounded-2xl space-y-3 border-white/10">
               <div className="flex gap-3">
                 <input placeholder="USER ID GAME" value={userIdGame} onChange={(e) => { setUserIdGame(e.target.value); setVerifiedNickname(''); setIdVerificationError(''); setIdVerificationHint(''); }} className="bg-transparent text-white font-black text-xs outline-none w-full uppercase" />
@@ -1141,14 +1151,14 @@ const App: React.FC = () => {
           </section>
 
           <section className="space-y-2">
-            <h3 className="text-[10px] font-black uppercase text-white/40 tracking-widest">Nomor WhatsApp Bukti Resi</h3>
+            <h3 className="text-[10px] font-black uppercase text-white/40 tracking-widest">2. Nomor WhatsApp (Bukti Resi)</h3>
             <div className="glass p-3 rounded-2xl border-white/10">
               <input placeholder="Contoh: 081234567890" value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} className="bg-transparent text-white font-black text-xs outline-none w-full" />
             </div>
           </section>
 
           <section className="space-y-2">
-            <h3 className="text-[10px] font-black uppercase text-white/40 tracking-widest">Kode Promo (Gunakan: ANGGATAMPAN)</h3>
+            <h3 className="text-[10px] font-black uppercase text-white/40 tracking-widest">3. Kode Promo</h3>
             <div className="flex gap-2">
               <input placeholder="Masukkan Kode Promo..." value={promoCode} onChange={(e) => setPromoCode(e.target.value)} className="flex-1 glass p-3 rounded-xl text-xs font-black uppercase outline-none text-[#00FFFF]" />
               <button onClick={handleApplyPromo} className="bg-indigo-600 px-4 rounded-xl text-xs font-black uppercase">Pakai</button>
@@ -1157,7 +1167,7 @@ const App: React.FC = () => {
           </section>
 
           <section className="space-y-3">
-            <h3 className="text-[10px] font-black uppercase text-white/40 tracking-widest">Pilih Nominal Top Up</h3>
+            <h3 className="text-[10px] font-black uppercase text-white/40 tracking-widest">4. Pilih Nominal Top Up</h3>
             <div className="grid grid-cols-2 gap-3">
               {selectedGame.nominals.map(n => {
                 const isDisc = selectedGame.discount > 0;
@@ -1314,6 +1324,9 @@ const App: React.FC = () => {
           
           <button onClick={handleLogout} className="w-full glass py-4 rounded-2xl text-red-400 font-black text-[10px] uppercase tracking-[0.3em] flex items-center justify-center gap-3 border-red-500/20 active:bg-red-500/10">
             <LogOut size={18} /> KELUAR / GANTI AKUN
+          </button>
+          <button onClick={() => setShowAdminLoginModal(true)} className="mt-3 glass p-2 rounded-xl text-white/30 hover:text-[#00FFFF] border-white/5 transition-all">
+            <Lock size={14} />
           </button>
         </div>
       )}
